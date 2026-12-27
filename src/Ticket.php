@@ -40,11 +40,7 @@ class Ticket
     public static function newForm(): void
     {
         Guard::requireLogin('/support/new');
-        self::page('new', [
-            'subject' => '',
-            'body' => '',
-            'error' => null,
-        ], 'Open a ticket');
+        self::renderForm('', '', null);
     }
 
     public static function newSubmit(): void
@@ -53,15 +49,11 @@ class Ticket
         Guard::csrf('/support/new');
         Guard::requireVerified();
         $me = Auth::user();
-        $subject = (string) ($_POST['subject'] ?? '');
-        $body = (string) ($_POST['body'] ?? '');
+        $subject = is_string($_POST['subject'] ?? null) ? $_POST['subject'] : '';
+        $body = is_string($_POST['body'] ?? null) ? $_POST['body'] : '';
         $res = self::create((int) $me['id'], $subject, $body);
         if (!$res['ok']) {
-            self::page('new', [
-                'subject' => $subject,
-                'body' => $body,
-                'error' => $res['error'],
-            ], 'Open a ticket');
+            self::renderForm($subject, $body, $res['error']);
             return;
         }
         $_SESSION['flash_ok'] = 'Ticket opened.';
@@ -95,10 +87,10 @@ class Ticket
         $subject = trim($subject);
         $body = trim($body);
         if (mb_strlen($subject) < self::SUBJECT_MIN || mb_strlen($subject) > self::SUBJECT_MAX) {
-            return ['ok' => false, 'error' => 'Subject must be 3–120 characters.'];
+            return ['ok' => false, 'error' => sprintf('Subject must be %d–%d characters.', self::SUBJECT_MIN, self::SUBJECT_MAX)];
         }
         if (mb_strlen($body) < self::MESSAGE_MIN || mb_strlen($body) > self::MESSAGE_MAX) {
-            return ['ok' => false, 'error' => 'Ticket message must be 2–20000 characters.'];
+            return ['ok' => false, 'error' => sprintf('Ticket message must be %d–%d characters.', self::MESSAGE_MIN, self::MESSAGE_MAX)];
         }
         $wait = self::floodWait($userId);
         if ($wait > 0) {
@@ -166,16 +158,28 @@ class Ticket
             $last = $st->fetch();
         } catch (\Throwable $t) {
             error_log('tickets flood lookup failed: ' . $t->getMessage());
-            return max(0, $wait);
+            // Cannot tell when the last message was: fail closed for the window.
+            return max(0, $wait, $secs);
         }
         if ($last) {
             try {
                 $since = max(0, time() - (new \DateTime((string) $last['created_at']))->getTimestamp());
                 $wait = max($wait, $secs - $since);
-            } catch (\Throwable) {
+            } catch (\Throwable $t) {
+                error_log('tickets flood timestamp unreadable: ' . $t->getMessage());
+                $wait = max($wait, $secs);
             }
         }
         return max(0, $wait);
+    }
+
+    private static function renderForm(string $subject, string $body, ?string $error): void
+    {
+        self::page('new', [
+            'subject' => $subject,
+            'body' => $body,
+            'error' => $error,
+        ], 'Open a ticket');
     }
 
     /** Render a plugin view inside the board chrome when core is available. */

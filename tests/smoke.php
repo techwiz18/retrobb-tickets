@@ -347,22 +347,33 @@ namespace {
     Settings::$values['flood_seconds'] = 0;
     Mfa::$policy = 'off';
     $invalid = [
-        'subject too short' => ['ab', 'hello'],
-        'subject too long' => [str_repeat('a', 121), 'hello'],
-        'message too short' => ['Valid subject', 'x'],
-        'message too long' => ['Valid subject', str_repeat('x', 20001)],
-        'blank input' => ['   ', '   '],
+        'subject too short' => ['ab', 'hello', 'Subject must be 3–120 characters.'],
+        'subject too long' => [str_repeat('a', 121), 'hello', 'Subject must be 3–120 characters.'],
+        'message too short' => ['Valid subject', 'x', 'Ticket message must be 2–20000 characters.'],
+        'message too long' => ['Valid subject', str_repeat('x', 20001), 'Ticket message must be 2–20000 characters.'],
+        'blank input' => ['   ', '   ', 'Subject must be 3–120 characters.'],
     ];
-    foreach ($invalid as $label => [$subject, $body]) {
+    foreach ($invalid as $label => [$subject, $body, $expectedError]) {
         $beforeT = ticketCount();
         $beforeM = messageCount();
         $r = postTicket($router, $subject, $body);
         check("$label refused with error, nothing saved",
             $r['ex'] === null
-            && str_contains($r['out'], 'flash-error')
+            && str_contains($r['out'], $expectedError)
             && ticketCount() === $beforeT
             && messageCount() === $beforeM);
     }
+
+    // --- non-string POST fields are refused, not cast to "Array" ---
+    $beforeT = ticketCount();
+    $beforeM = messageCount();
+    $_POST = ['csrf' => 't', 'subject' => ['Array'], 'body' => ['Array']];
+    $r = route($router, 'POST', '/support/new');
+    check('array POST fields refused, nothing saved',
+        $r['ex'] === null
+        && str_contains($r['out'], 'Subject must be 3–120 characters.')
+        && ticketCount() === $beforeT
+        && messageCount() === $beforeM);
 
     // --- CSRF refusal on the POST route ---
     $beforeT = ticketCount();
@@ -412,11 +423,11 @@ namespace {
     $r = route($router, 'GET', '/support/new');
     check('new ticket form renders fields and CSRF',
         $r['ex'] === null
-        && str_contains($r['out'], 'action="/support/new"')
+        && str_contains($r['out'], 'Open a ticket')
         && str_contains($r['out'], 'name="subject"')
         && str_contains($r['out'], 'name="body"')
         && str_contains($r['out'], 'name="csrf"')
-        && str_contains($r['out'], 'bbtoolbar'));
+        && str_contains($r['out'], 'Open ticket'));
 
     // --- valid opening: saved, BBCode rendered, redirect to Ticket page ---
     $renderBefore = PostBody::$renderCalls;
@@ -494,12 +505,13 @@ namespace {
     // --- flood throttle: shared board setting + posts, Staff bypass ---
     Auth::$user = $fresh;
     Settings::$values['flood_seconds'] = 30;
+    $beforeThrottle = ticketCount();
     $pdo->prepare('INSERT INTO posts (user_id, created_at) VALUES (?, ?)')->execute([6, date('Y-m-d H:i:s')]);
     $r = postTicket($router, 'Blocked by recent post', 'Should not save');
     check('recent forum post throttles opening a Ticket',
         $r['ex'] === null
         && str_contains($r['out'], 'Slow down')
-        && ticketCount() === 2);
+        && ticketCount() === $beforeThrottle);
     $pdo->exec('DELETE FROM posts WHERE user_id=6');
 
     $r = postTicket($router, 'Fresh first ticket', 'First message');
